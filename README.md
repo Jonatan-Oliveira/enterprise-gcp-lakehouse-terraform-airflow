@@ -3,8 +3,8 @@
 [![Terraform](https://img.shields.io/badge/IaC-Terraform_1.7+-7B42BC?logo=terraform)](infra/)
 [![GCP](https://img.shields.io/badge/Cloud-Google_Cloud_Platform-4285F4?logo=google-cloud)](https://cloud.google.com/)
 [![Airflow](https://img.shields.io/badge/Orquestração-Cloud_Composer_2_(Airflow)-017CEE?logo=apache-airflow)](dags/)
-[![BigQuery](https://img.shields.io/badge/Data_Warehouse-BigQuery_Medalhão-669DF6?logo=google-bigquery)](dags/sql/)
-[![Tests](https://img.shields.io/badge/pytest-9%20passed-brightgreen?logo=pytest)](tests/)
+[![BigQuery](https://img.shields.io/badge/Data_Warehouse-BigQuery_Medalhão-669DF6?logo=google-bigquery)](dags/task_groups/)
+[![Tests](https://img.shields.io/badge/pytest-30%20passed-brightgreen?logo=pytest)](tests/)
 
 > **Arquitetura de referência Enterprise** para plataformas de dados na **Google Cloud Platform (GCP)**, combinando **Infraestrutura como Código (Terraform)** modularizada, orquestração **Multi-Tenant com Cloud Composer 2 (Apache Airflow)**, **Arquitetura Medalhão no BigQuery** com cargas **MERGE idempotentes** e **CI/CD automatizado** via GitHub Actions.
 
@@ -25,10 +25,9 @@ flowchart TB
 
     subgraph Pipeline ["⚙️ Orquestração & Arquitetura Medalhão"]
         SRC1[(ERPs SQL Server\nMulti-Tenant)] -->|SQLServerToGCSOperator| GCS[(Cloud Storage\nParquet Particionado)]
-        SRC2[(APIs REST / CRM)] -->|RestApiToGCSOperator| GCS
-        GCS --> BRONZE[🟠 Bronze\nRaw Ingestion]
-        BRONZE -->|MERGE + ROW_NUMBER| SILVER[🟡 Silver\nPadronizado & Deduplicado]
-        SILVER -->|MERGE + Partição| GOLD[🟢 Gold\nFatos & Dimensões]
+        GCS -->|GCSToBQOperator| BRONZE[🟠 Bronze\nRaw Ingestion]
+        BRONZE -->|BQInsertJobOperator\nMERGE + ROW_NUMBER| SILVER[🟡 Silver\nPadronizado & Deduplicado]
+        SILVER -->|BQInsertJobOperator\nMERGE + Partição| GOLD[🟢 Gold\nFatos & Dimensões]
         GOLD --> DS[🔵 Datasmart\nBI & Agentes de IA]
     end
 
@@ -47,7 +46,7 @@ flowchart TB
 | **Terraform Modular (IaC)** | Módulos isolados para `iam`, `storage`, `bigquery` e `composer`, com variáveis por ambiente (`dev.tfvars` / `prod.tfvars`) |
 | **FinOps by Design** | Lifecycle rules automáticas no GCS (Nearline em 30d, Coldline em 180d), labels de centro de custo e expiração em tabelas temporárias Bronze |
 | **Segurança (Least Privilege)** | Service Account dedicada para o Composer com permissões estritas e resolução de credenciais via Secret Manager |
-| **Operators Customizados** | `SQLServerToGCSOperator` (leitura em chunks para Parquet particionado) e `RestApiToGCSOperator` |
+| **Operators Customizados** | `SQLServerToGCSOperator` (extração em chunks para Parquet), `GCSToBQOperator` (carga com deduplicação) e `BQInsertJobOperator` (jobs SQL via `configuration` REST) |
 | **SQL Idempotente (BigQuery)** | Transformações Silver e Gold com `MERGE`, janela de reprocessamento particionada (`DATE_SUB`), deduplicação via `ROW_NUMBER()` e `ROUND(..., 2)` |
 | **CI/CD & Qualidade** | GitHub Actions validando formatação/sintaxe HCL (`terraform validate`) e regras de SQL/Operators com `pytest` |
 
@@ -70,13 +69,24 @@ enterprise-gcp-lakehouse-terraform-airflow/
 │       ├── bigquery/main.tf          # Datasets Medalhão + Labels
 │       └── composer/main.tf          # Cloud Composer 2 + Autoscaling
 ├── dags/
+│   ├── novadist_erp_vendas.py                  # DAG principal (@dag + template_searchpath)
+│   ├── config/
+│   │   └── project_params.py                   # Parâmetros por ambiente (dev / qa / prod)
+│   ├── utils/
+│   │   ├── dag.py                              # Decorator @task_group customizado e helpers
+│   │   └── email.py                            # Alertas customizados de falha
 │   ├── operators/
-│   │   └── custom_extractors.py      # SQLServerToGCSOperator & RestApiToGCSOperator
-│   ├── pipelines/
-│   │   └── medallion_pedidos_dag.py  # DAG Multi-Tenant com TaskGroups
-│   └── sql/
-│       ├── silver/merge_pedidos.sql  # Deduplicação e MERGE idempotente
-│       └── gold/merge_fato_pedido.sql# Fato analítica particionada
+│   │   ├── sql_server_to_gcs.py                # Extração SQL Server -> GCS Parquet
+│   │   ├── gcs_to_bq.py                        # Carga GCS -> BigQuery Bronze
+│   │   └── bq_insert_job.py                    # Execução SQL BigQuery (Silver/Gold)
+│   └── task_groups/
+│       ├── bronze/novadist_erp_bronze.py       # task_geral() + @task_group Bronze
+│       ├── silver/
+│       │   ├── novadist_erp_silver.py          # @task_group Silver (BQInsertJobOperator)
+│       │   └── sql/                            # MERGE idempotente (pedidos/clientes/produtos)
+│       └── gold/
+│           ├── novadist_erp_gold.py            # @task_group Gold (WRITE_TRUNCATE)
+│           └── sql/fato_pedido.sql             # Fato analítica particionada
 ├── tests/
 │   └── test_lakehouse_architecture.py# Testes de Operators, SQL e Terraform
 └── ci/
