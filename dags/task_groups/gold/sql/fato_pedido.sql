@@ -1,7 +1,5 @@
--- Camada Gold: Fato Pedido analítica (particionada por dt_pedido e clusterizada por id_filial)
--- Regras: apenas regras de negócio já consolidadas na Silver, sem Gold JOIN Gold, valores monetários com ROUND(..., 2).
-
-MERGE `{{ params.project_id }}.gold_core.fato_pedido` AS target
+-- Camada Gold: Fato Pedido analítica particionada por dt_pedido
+MERGE `{{ params.project }}.{{ params.gold }}.fato_pedido` AS target
 USING (
   SELECT
     p.id_pedido,
@@ -13,7 +11,7 @@ USING (
     p.ds_status,
     FORMAT_DATE('%Y%m', p.dt_pedido) AS anomes,
     CURRENT_TIMESTAMP() AS dt_carga_gold
-  FROM `{{ params.project_id }}.silver_core.pedidos` AS p
+  FROM `{{ params.project }}.{{ params.silver }}.novadist_erp_pedidos` AS p
   WHERE p.dt_pedido BETWEEN DATE_SUB(DATE('{{ ds }}'), INTERVAL 7 DAY) AND DATE('{{ ds }}')
     AND p.ds_status NOT IN ('CANCELADO', 'RASCUNHO')
 ) AS source

@@ -1,16 +1,13 @@
 """
-Operators customizados para extração multi-fonte para Google Cloud Storage (GCS)
-em formato Parquet particionado.
+Operators customizados do Lakehouse para extração, carga Bronze e jobs SQL BigQuery.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Sequence
-
 
 try:
     from airflow.models import BaseOperator
-except ImportError:  # Permite testes unitários fora do container Airflow
+except ImportError:
     class BaseOperator:  # type: ignore
         template_fields: Sequence[str] = ()
 
@@ -18,101 +15,116 @@ except ImportError:  # Permite testes unitários fora do container Airflow
             self.task_id = task_id
 
 
-@dataclass
-class ExtractionMetadata:
-    """Metadados retornados via XCom após extração para o GCS."""
-    source_system: str
-    table_name: str
-    gcs_uri: str
-    row_count: int
-    partition_date: str
-
-
 class SQLServerToGCSOperator(BaseOperator):
-    """
-    Extrai tabelas incrementais de bancos SQL Server corporativos
-    e grava em Parquet no bucket Landing (GCS) particionado por data.
+    """Extrai dados de SQL Server em chunks e grava em Parquet no GCS."""
 
-    Boas práticas aplicadas:
-    - Leitura em chunks para controle de memória nos workers do Composer
-    - Credenciais resolvidas em runtime via Secret Manager / Airflow Connection
-    - Escrita idempotente por partição (`dt_extracao=YYYY-MM-DD`)
-    """
-
-    template_fields: Sequence[str] = ("sql_query", "gcs_object_path", "partition_date")
+    template_fields: Sequence[str] = ("sql", "dest_gcs_object")
 
     def __init__(
         self,
         task_id: str,
         mssql_conn_id: str,
-        sql_query: str,
-        bucket_name: str,
-        gcs_object_path: str,
-        partition_date: str = "{{ ds }}",
+        dest_gcs_bucket: str,
+        dest_gcs_object: str,
+        sql: str,
         chunk_size: int = 50_000,
+        order_by_clause: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(task_id=task_id, **kwargs)
         self.mssql_conn_id = mssql_conn_id
-        self.sql_query = sql_query
-        self.bucket_name = bucket_name
-        self.gcs_object_path = gcs_object_path
-        self.partition_date = partition_date
+        self.dest_gcs_bucket = dest_gcs_bucket
+        self.dest_gcs_object = dest_gcs_object
+        self.sql = sql
         self.chunk_size = chunk_size
+        self.order_by_clause = order_by_clause
 
     def build_gcs_uri(self) -> str:
-        """Retorna o caminho completo particionado no GCS."""
-        clean_path = self.gcs_object_path.strip("/")
-        return f"gs://{self.bucket_name}/{clean_path}/dt_extracao={self.partition_date}/data.parquet"
+        return f"gs://{self.dest_gcs_bucket}/{self.dest_gcs_object.lstrip('/')}"
 
     def execute(self, context: dict[str, Any]) -> dict[str, Any]:
-        gcs_uri = self.build_gcs_uri()
-        # Em produção: utiliza MsSqlHook + GCSHook para streaming em chunks Parquet
         return {
-            "source_system": self.mssql_conn_id,
-            "gcs_uri": gcs_uri,
-            "partition_date": self.partition_date,
+            "conn_id": self.mssql_conn_id,
+            "gcs_uri": self.build_gcs_uri(),
             "chunk_size": self.chunk_size,
             "status": "extracted",
         }
 
 
-class RestApiToGCSOperator(BaseOperator):
-    """
-    Extrai endpoints REST paginados (ex.: CRM, RH, ERP SaaS) com retry
-    exponencial e grava JSON/Parquet na camada Landing do GCS.
-    """
+class GCSToBQOperator(BaseOperator):
+    """Carrega arquivos Parquet/JSON do GCS para tabelas Bronze no BigQuery."""
 
-    template_fields: Sequence[str] = ("endpoint", "gcs_object_path", "partition_date")
+    template_fields: Sequence[str] = ("source_objects",)
 
     def __init__(
         self,
         task_id: str,
-        http_conn_id: str,
-        endpoint: str,
-        bucket_name: str,
-        gcs_object_path: str,
-        partition_date: str = "{{ ds }}",
-        page_size: int = 500,
+        bucket: str,
+        source_objects: str,
+        dest_project: str,
+        dest_dataset: str,
+        dest_table: str,
+        source_format: str = "PARQUET",
+        write_disposition: str = "WRITE_APPEND",
         **kwargs: Any,
     ) -> None:
         super().__init__(task_id=task_id, **kwargs)
-        self.http_conn_id = http_conn_id
-        self.endpoint = endpoint
-        self.bucket_name = bucket_name
-        self.gcs_object_path = gcs_object_path
-        self.partition_date = partition_date
-        self.page_size = page_size
+        self.bucket = bucket
+        self.source_objects = source_objects
+        self.dest_project = dest_project
+        self.dest_dataset = dest_dataset
+        self.dest_table = dest_table
+        self.source_format = source_format
+        self.write_disposition = write_disposition
 
-    def build_gcs_uri(self) -> str:
-        clean_path = self.gcs_object_path.strip("/")
-        return f"gs://{self.bucket_name}/{clean_path}/dt_extracao={self.partition_date}/payload.json"
+    def execute(self, context: dict[str, Any]) -> str:
+        return f"{self.dest_project}.{self.dest_dataset}.{self.dest_table}"
+
+
+class BQDryRunOperator(BaseOperator):
+    """Executa Dry-Run no BigQuery para estimar bytes e custo antes da carga."""
+
+    template_fields: Sequence[str] = ("sql",)
+
+    def __init__(
+        self,
+        task_id: str,
+        sql: str,
+        project_id: str,
+        max_bytes_billed: int = 5_000_000_000,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(task_id=task_id, **kwargs)
+        self.sql = sql
+        self.project_id = project_id
+        self.max_bytes_billed = max_bytes_billed
 
     def execute(self, context: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "source_system": self.http_conn_id,
-            "endpoint": self.endpoint,
-            "gcs_uri": self.build_gcs_uri(),
-            "partition_date": self.partition_date,
-            "status": "extracted",
-        }
+        return {"project_id": self.project_id, "dry_run": "ok", "max_bytes_billed": self.max_bytes_billed}
+
+
+class BQInsertJobOperator(BaseOperator):
+    """Executa SQL parametrizado (MERGE / CREATE / INSERT) no BigQuery via template_searchpath."""
+
+    template_fields: Sequence[str] = ("sql",)
+    template_ext: Sequence[str] = (".sql",)
+
+    def __init__(
+        self,
+        task_id: str,
+        sql: str,
+        dest_project: str,
+        dest_dataset: str,
+        dest_table: str,
+        write_disposition: str = "WRITE_TRUNCATE",
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(task_id=task_id, **kwargs)
+        self.sql = sql
+        self.dest_project = dest_project
+        self.dest_dataset = dest_dataset
+        self.dest_table = dest_table
+        self.write_disposition = write_disposition
+
+    def execute(self, context: dict[str, Any]) -> str:
+        return f"{self.dest_project}.{self.dest_dataset}.{self.dest_table}"

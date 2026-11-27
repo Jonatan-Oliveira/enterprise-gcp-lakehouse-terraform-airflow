@@ -1,7 +1,5 @@
 -- Camada Silver: Pedidos padronizados, deduplicados e particionados por dt_pedido
--- Estratégia: MERGE idempotente garantindo reprocessamento seguro sem duplicidade.
-
-MERGE `{{ params.project_id }}.silver_core.pedidos` AS target
+MERGE `{{ params.project }}.{{ params.silver }}.novadist_erp_pedidos` AS target
 USING (
   WITH deduplicado AS (
     SELECT
@@ -17,7 +15,7 @@ USING (
         PARTITION BY CAST(id_pedido AS STRING), CAST(id_filial AS INT64)
         ORDER BY dt_atualizacao_origem DESC
       ) AS rn
-    FROM `{{ params.project_id }}.bronze_core.raw_pedidos`
+    FROM `{{ params.project }}.{{ params.bronze }}.novadist_erp_pedidos`
     WHERE DATE(dt_emissao) BETWEEN DATE_SUB(DATE('{{ ds }}'), INTERVAL 7 DAY) AND DATE('{{ ds }}')
       AND id_pedido IS NOT NULL
   )
