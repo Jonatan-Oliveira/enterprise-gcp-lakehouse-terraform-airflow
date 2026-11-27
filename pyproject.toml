@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "enterprise-gcp-lakehouse-terraform-airflow"
+version = "1.0.0"
+description = "Arquitetura de referência para Enterprise Data Lakehouse na GCP com Terraform (IaC), Cloud Composer 2 (Airflow) e BigQuery Medalhão"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

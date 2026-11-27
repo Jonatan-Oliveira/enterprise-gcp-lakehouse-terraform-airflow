@@ -1,0 +1,5 @@
+project_id        = "novadist-lakehouse-prod"
+region            = "southamerica-east1"
+environment       = "prod"
+prefix            = "novadist"
+composer_env_size = "ENVIRONMENT_SIZE_MEDIUM"

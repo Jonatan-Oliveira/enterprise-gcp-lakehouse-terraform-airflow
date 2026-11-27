@@ -1,0 +1,36 @@
+name: CI - Infraestrutura Terraform (GCP)
+
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+
+jobs:
+  terraform-checks:
+    name: Formatacao e Validacao HCL
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.5
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init (sem backend)
+        run: terraform init -backend=false
+
+      - name: Terraform Validate
+        run: terraform validate

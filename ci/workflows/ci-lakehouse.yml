@@ -1,0 +1,29 @@
+name: CI - Qualidade Airflow e SQL Lakehouse
+
+on:
+  pull_request:
+    paths:
+      - "dags/**"
+      - "tests/**"
+  push:
+    branches: [main]
+
+jobs:
+  pytest-validation:
+    name: Testes Unitarios e Regras SQL
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias de teste
+        run: pip install pytest
+
+      - name: Executar suite de testes
+        run: pytest tests/ -v
